@@ -113,6 +113,7 @@
     "pathLabel": "Launch path",
     "switchAndCopy": "Switch and copy",
     "sharedInstanceStart": "Switch shared account and launch",
+    "namedDesktopSwitchHint": "Switch only saves the account for this instance. The change takes effect when the instance starts or restarts.",
     "desktopSwitchHint": "Switch only updates sign-in credentials. An open client may keep using the previous account. Switch and launch reopens the client. If projects are missing, check the account and instance.",
     "desktopSignInHint": "This account's saved Google authorization lacks a permission required by newer versions of the Antigravity desktop app. If the app signs you out, reauthorize the account with Google.",
     "ideSharedAccountHint": "In Antigravity IDE 2.6 and later, all instances share one Google sign-in. Switching accounts here also affects other open instances.",

@@ -1,5 +1,7 @@
 //! Durable Codex wakeup claims and results. User-owned task rules are saved separately.
-use super::{stagger, task_state, CodexWakeupState, CodexWakeupTask, QuotaResetPlan};
+use super::{
+    stagger, task_state, CodexWakeupState, CodexWakeupTask, QuotaResetPlan, WeeklyQuotaObservation,
+};
 use crate::modules::{
     atomic_write, background_maintenance as maintenance,
     legacy_json_input::{read_array_batch, ArrayCursor, Input, ReadError},
@@ -7,6 +9,7 @@ use crate::modules::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -291,6 +294,8 @@ fn source_stamp(path: &Path, file: &File) -> std::io::Result<String> {
 struct RunState {
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_reset_plan: Option<QuotaResetPlan>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    weekly_quota_observations: HashMap<String, WeeklyQuotaObservation>,
     last_run_at: Option<i64>,
     last_status: Option<String>,
     last_message: Option<String>,
@@ -304,6 +309,7 @@ impl From<&CodexWakeupTask> for RunState {
     fn from(task: &CodexWakeupTask) -> Self {
         Self {
             quota_reset_plan: task.quota_reset_plan.clone(),
+            weekly_quota_observations: task.weekly_quota_observations.clone(),
             last_run_at: task.last_run_at,
             last_status: task.last_status.clone(),
             last_message: task.last_message.clone(),
@@ -318,6 +324,7 @@ impl From<&CodexWakeupTask> for RunState {
 impl RunState {
     fn has_result(&self) -> bool {
         self.quota_reset_plan.is_some()
+            || !self.weekly_quota_observations.is_empty()
             || self.last_run_at.is_some()
             || self.last_status.is_some()
             || self.last_message.is_some()
@@ -328,6 +335,7 @@ impl RunState {
 
     fn apply(self, task: &mut CodexWakeupTask) {
         task.quota_reset_plan = self.quota_reset_plan;
+        task.weekly_quota_observations = self.weekly_quota_observations;
         task.last_run_at = self.last_run_at;
         task.last_status = self.last_status;
         task.last_message = self.last_message;

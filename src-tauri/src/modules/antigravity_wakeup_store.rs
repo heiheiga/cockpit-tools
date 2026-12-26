@@ -156,17 +156,28 @@ impl WakeupStore {
         Ok(())
     }
 
-    pub(super) fn save_weekly_boundaries(
+    pub(super) fn save_weekly_observations(
         &self,
         id: &str,
-        boundaries: &HashMap<String, i64>,
+        observed: &ResetState,
     ) -> Result<(), String> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         let mut reset = load_runtime(&tx, id)?.unwrap_or_default().reset;
-        reset.weekly_reset_boundaries.clone_from(boundaries);
+        for (key, observation) in &observed.weekly_quota_observations {
+            if reset.weekly_quota_observations.get(key).is_some_and(|stored| {
+                stored.updated_at > observation.updated_at
+                    || (stored.updated_at == observation.updated_at && stored != observation)
+            }) {
+                continue;
+            }
+            reset.weekly_quota_observations.insert(key.clone(), observation.clone());
+            if let Some(boundary) = observed.weekly_reset_boundaries.get(key) {
+                reset.weekly_reset_boundaries.insert(key.clone(), *boundary);
+            }
+        }
         tx.execute(
             "INSERT INTO task_runtime(task_id,reset) VALUES (?1,?2)
              ON CONFLICT(task_id) DO UPDATE SET reset=excluded.reset",
@@ -218,6 +229,15 @@ impl WakeupStore {
                 } else if merged.last_reset_trigger_timestamps.get(key) == Some(window) {
                     return false;
                 }
+                if plan.cooldown_ms.is_none() && window.starts_with("early:")
+                    && !merged.weekly_quota_observations.get(key).is_some_and(|previous| {
+                        (0..100).contains(&previous.remaining)
+                            && candidate.weekly_quota_observations.get(key)
+                                .is_some_and(|current| previous.updated_at < current.updated_at)
+                    })
+                {
+                    return false;
+                }
                 merged
                     .last_reset_trigger_timestamps
                     .insert(key.clone(), window.clone());
@@ -225,10 +245,13 @@ impl WakeupStore {
                 if let Some(remaining) = candidate.last_reset_remaining.get(key) {
                     merged.last_reset_remaining.insert(key.clone(), *remaining);
                 }
-                if let Some(boundary) = candidate.weekly_reset_boundaries.get(key) {
-                    merged
-                        .weekly_reset_boundaries
-                        .insert(key.clone(), *boundary);
+                if let Some(observation) = candidate.weekly_quota_observations.get(key) {
+                    merged.weekly_quota_observations.insert(key.clone(), observation.clone());
+                    if let Some(boundary) = candidate.weekly_reset_boundaries.get(key) {
+                        merged.weekly_reset_boundaries.insert(key.clone(), *boundary);
+                    } else {
+                        merged.weekly_reset_boundaries.remove(key);
+                    }
                 }
                 true
             });

@@ -42,7 +42,8 @@ interface Props {
   ideInstanceId?: string;
   ideInstanceHasBoundAccount?: boolean;
   account?: { label: string; badge: ReactNode };
-  renderClientDetails?: (client: AntigravityLaunchClient, disabled: boolean) => ReactNode;
+  renderClientDetails?: (client: AntigravityLaunchClient, disabled: boolean, resetTarget: () => void) => ReactNode;
+  desktopSwitchHint?: string;
   primaryLabel?: (client: AntigravityLaunchClient) => string;
   canSubmit?: (client: AntigravityLaunchClient) => boolean;
   onClose: () => void;
@@ -55,7 +56,7 @@ interface Props {
 }
 
 export function AntigravityLaunchDialog({
-  initialClient, accountId, resolveAccountId, account, desktopGrantedScopes, ideInstanceId, ideInstanceHasBoundAccount, renderClientDetails, primaryLabel, canSubmit,
+  initialClient, accountId, resolveAccountId, account, desktopGrantedScopes, ideInstanceId, ideInstanceHasBoundAccount, renderClientDetails, desktopSwitchHint, primaryLabel, canSubmit,
   onClose, onLaunch, onSwitchOnly, onPrepareCopy, onSyncStandaloneAcp, onSyncT3Code, onOpenCodexLaunch,
 }: Props) {
   const { t } = useTranslation();
@@ -108,17 +109,21 @@ export function AntigravityLaunchDialog({
     setCopied(false);
   };
 
-  const selectClient = (target: AntigravityLaunchClient) => {
-    if (target === client) return;
+  const resetTarget = () => {
     setPathRecovery(undefined);
     setLaunchOnly(false);
     setStandaloneAcpRetry(null);
     setT3CodeRetry(null);
+    resetFeedback();
+  };
+
+  const selectClient = (target: AntigravityLaunchClient) => {
+    if (target === client) return;
+    resetTarget();
     setSelectedClient(target);
     if (target !== rememberedClient) {
       previewDurableUiSetting(ANTIGRAVITY_LAUNCH_CLIENT_STORAGE_KEY, target);
     }
-    resetFeedback();
   };
 
   const submit = async (
@@ -283,9 +288,9 @@ export function AntigravityLaunchDialog({
               {renderPlatformIcon('codex', 16)}<span>Codex</span>
             </button>}
           </div>
-          {renderClientDetails?.(client, disabled || !!pathRecovery)}
+          {renderClientDetails?.(client, disabled || !!pathRecovery, resetTarget)}
           {client === 'antigravity' && onSwitchOnly && (
-            <p className="client-launch-hint">{t('antigravityLaunch.desktopSwitchHint')}</p>
+            <p className="client-launch-hint">{desktopSwitchHint ?? t('antigravityLaunch.desktopSwitchHint')}</p>
           )}
           {showDesktopSignInHint && (
             <p className="client-launch-hint" role="status">{t('antigravityLaunch.desktopSignInHint')}</p>

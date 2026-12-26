@@ -166,6 +166,7 @@ fn codex_wakeup_runs_on_2mib_tokio_worker_stack_without_overflow() {
         next_run_at: None,
         stagger_progress: None,
         quota_reset_plan: None,
+        weekly_quota_observations: Default::default(),
         execution_mode: Some("auto".to_string()),
         confirm_timeout_minutes: None,
     };

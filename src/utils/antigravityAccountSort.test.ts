@@ -83,3 +83,29 @@ test('the same account objects are ranked afresh after a local quota reset', (t)
   t.mock.timers.tick(1000);
   assert.deepEqual(sorted(), ['0', '1']);
 });
+
+test('running instance accounts are pinned to top after default instance', () => {
+  const accounts = [
+    { id: 'idle-high', created_at: 300 },
+    { id: 'course', created_at: 100 },
+    { id: 'default', created_at: 50 },
+    { id: 'idle-low', created_at: 200 },
+  ] as Account[];
+  const bothRunning = accounts.slice().sort(createAntigravityAccountComparator({
+    sortBy: 'created_at',
+    sortDirection: 'desc',
+    displayGroups: [],
+    currentAccountId: 'default',
+    activeAccountIds: new Set(['default', 'course']),
+  })).map(({ id }) => id);
+  assert.deepEqual(bothRunning, ['default', 'course', 'idle-high', 'idle-low']);
+
+  const onlySecondaryRunning = accounts.slice().sort(createAntigravityAccountComparator({
+    sortBy: 'created_at',
+    sortDirection: 'desc',
+    displayGroups: [],
+    currentAccountId: null,
+    activeAccountIds: new Set(['course']),
+  })).map(({ id }) => id);
+  assert.deepEqual(onlySecondaryRunning, ['course', 'idle-high', 'idle-low', 'default']);
+});

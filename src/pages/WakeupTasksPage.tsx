@@ -1748,8 +1748,8 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     try {
       const config = await invoke<WakeupGeneralConfig>('get_general_config');
       
-      // 如果刷新间隔大于最小值（或禁用），自动调整
-      if (config.auto_refresh_minutes < 0 || config.auto_refresh_minutes > minMinutes) {
+      // 如果自动刷新已禁用，自动开启；保留用户已设置的正数刷新间隔
+      if (config.auto_refresh_minutes <= 0) {
         const oldValue = config.auto_refresh_minutes;
         
         // 更新配置

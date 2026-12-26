@@ -56,6 +56,29 @@ fn main_account_ids(
         .collect())
 }
 
+fn is_main_instance_running(
+    store: &InstanceStore,
+    entries: &[(u32, Option<String>)],
+) -> bool {
+    process::resolve_antigravity_legacy_pid_from_entries(
+        store.default_settings.last_pid,
+        None,
+        entries,
+    )
+    .is_some()
+}
+
+fn running_main_account_ids(
+    store: &InstanceStore,
+    entries: &[(u32, Option<String>)],
+    accounts: &[Account],
+) -> Result<HashSet<String>, String> {
+    if !is_main_instance_running(store, entries) {
+        return Ok(HashSet::new());
+    }
+    main_account_ids(store, accounts)
+}
+
 fn running_named(
     store: &InstanceStore,
     entries: &[(u32, Option<String>)],
@@ -155,11 +178,11 @@ pub(super) fn validate_named_start<'a>(
         return Ok(None);
     };
     let accounts = modules::list_accounts()?;
-    if main_account_ids(store, &accounts)?.contains(target) {
+    let entries = process::collect_antigravity_legacy_process_entries();
+    if running_main_account_ids(store, &entries, &accounts)?.contains(target) {
         return Err("ANTIGRAVITY_ACCOUNT_USED_BY_MAIN_INSTANCE".into());
     }
     if let Some(request) = automatic {
-        let entries = process::collect_antigravity_legacy_process_entries();
         let usage = running_named(store, &entries, |instance| {
             named_account_id(instance, &accounts)
         });
@@ -261,7 +284,7 @@ pub(crate) async fn run_named_auto_switches(refreshed: &HashSet<String>) -> Resu
         let usage = running_named(&store, &entries, |instance| {
             named_account_id(instance, &accounts)
         });
-        Ok::<_, String>((usage, main_account_ids(&store, &accounts)?))
+        Ok::<_, String>((usage, running_main_account_ids(&store, &entries, &accounts)?))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -424,5 +447,15 @@ mod tests {
             Some("current"),
             &request
         ));
+    }
+
+    #[test]
+    fn stopped_main_instance_does_not_block_secondary_account_use() {
+        let mut store = InstanceStore::new();
+        store.default_settings.bind_account_id = Some("main-account".into());
+        let no_main_entries = [(2, Some(r"D:\Desktop\MultiAGY\1".into()))];
+        assert!(!is_main_instance_running(&store, &no_main_entries));
+        let running_main_entries = [(1, None), (2, Some(r"D:\Desktop\MultiAGY\1".into()))];
+        assert!(is_main_instance_running(&store, &running_main_entries));
     }
 }

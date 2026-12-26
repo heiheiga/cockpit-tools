@@ -38,15 +38,18 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { AccountLastUsed } from '../components/AccountLastUsed'
-import { AntigravityLaunchDialog } from '../components/AntigravityLaunchDialog'
+import { AntigravityAccountLaunchDialog } from '../components/AntigravityAccountLaunchDialog'
 import { CodexPlatformLaunch } from '../components/codex/CodexPlatformLaunch'
 import { AntigravityAccountProxyButton } from '../components/antigravity/AntigravityAccountProxyButton'
 import { useAntigravityProxyStore } from '../stores/useAntigravityProxyStore'
 import { setAntigravityRuntimeTarget, type AntigravityLaunchClient, type AntigravityRuntimeTarget } from '../utils/antigravityRuntimeTarget'
 import { useAccountStore } from '../stores/useAccountStore'
 import { useRemotePlatformContext } from '../hooks/useRemotePlatformContext'
+import { useAntigravityDesktopUsage } from '../hooks/useAntigravityDesktopUsage'
+import { resolveAntigravityDesktopUsageLabels } from '../utils/antigravityDesktopUsageLabels'
 import { RemoteEnvironmentUsageBadges } from '../components/remote-environment/RemoteEnvironmentUsageBadges'
 import * as accountService from '../services/accountService'
+import { switchNamedInstanceAccount } from '../services/antigravityLegacyInstanceService'
 import { antigravityExportJson } from '../services/accountExport'
 import { refreshAccountBatch } from '../utils/accountRefreshBatch'
 import { AntigravityPostSwitchLaunchError, formatAntigravitySwitchError } from '../utils/antigravitySwitchError'
@@ -1014,6 +1017,21 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
   const effectiveCurrentAccountId = remoteAntigravityCtx.isRemote
     ? remoteAntigravityCtx.remoteActiveAccountId
     : (currentAccount?.id ?? null)
+  const hasLocalDesktopInstances = isWindowsRuntime() && !remoteAntigravityCtx.isRemote
+  const desktopUsage = useAntigravityDesktopUsage(hasLocalDesktopInstances && antigravityRuntimeTarget === 'antigravity')
+
+  const renderAccountUsageBadges = (accountId: string, currentClassName?: string) => {
+    const labels = resolveAntigravityDesktopUsageLabels(
+      desktopUsage, accountId, t('instances.defaultName'),
+      currentClassName ? t('accounts.status.current') : undefined,
+    )
+    if (!labels.length) return null
+    if (!desktopUsage) return <span className={currentClassName}>{labels[0]}</span>
+
+    return <span className="antigravity-instance-badges">
+      {labels.map((label) => <span key={label} className="mini-tag current" title={label}>{label}</span>)}
+    </span>
+  }
 
   // 筛选后的账号
   const filteredAccounts = useMemo(() => {
@@ -1056,11 +1074,18 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const selectedTags = new Set(tagFilter.map(normalizeAccountTag))
       result = result.filter((acc) => accountMatchesTagFilters(acc, selectedTags))
     }
+    const activeDesktopAccountIds = desktopUsage && desktopUsage.length > 0
+      ? new Set(desktopUsage.map((entry) => entry.accountId))
+      : undefined
+    const pinnedCurrentAccountId = activeDesktopAccountIds
+      ? (desktopUsage?.find((entry) => entry.isDefault)?.accountId ?? null)
+      : effectiveCurrentAccountId
     result.sort(createAntigravityAccountComparator({
       sortBy,
       sortDirection,
       displayGroups,
-      currentAccountId: effectiveCurrentAccountId,
+      currentAccountId: pinnedCurrentAccountId,
+      activeAccountIds: activeDesktopAccountIds,
       customSortOrderIndex,
     }))
     return result
@@ -1073,6 +1098,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     sortDirection,
     displayGroups,
     effectiveCurrentAccountId,
+    desktopUsage,
     remoteAntigravityCtx.isRemote,
     remoteAntigravityCtx.bindingFilter,
     remoteAntigravityCtx.boundAccountIds,
@@ -1791,7 +1817,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
   }
 
   const confirmLaunchSwitch = async (
-    client: AntigravityLaunchClient, launch: boolean, options?: accountService.AntigravityCliLaunchOptions,
+    client: AntigravityLaunchClient, launch: boolean, options?: accountService.AntigravityCliLaunchOptions, instanceId?: string,
   ) => {
     if (!launchAccountId) return
     setSwitching(launchAccountId)
@@ -1800,6 +1826,17 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
         const account = await accountService.switchAntigravityCli(launchAccountId, launch, options)
         guideUsed('antigravity', launchAccountId)
         setMessage({ text: t('messages.switched', { email: maskAccountText(account.email) }) })
+        return
+      }
+      // The default Desktop profile uses the main account switch (including SSH sync and launch recovery).
+      if (client === 'antigravity' && instanceId && instanceId !== '__default__') {
+        await switchNamedInstanceAccount(instanceId, launchAccountId, launch)
+        setAntigravityRuntimeTarget(client)
+        guideUsed('antigravity', launchAccountId)
+        const email = accounts.find((account) => account.id === launchAccountId)?.email
+        setMessage({ text: launch
+          ? t('antigravityLaunch.desktopAccountSelected', { email: email ? maskAccountText(email) : t('common.unknown') })
+          : t('instances.messages.accountAppliesOnLaunch') })
         return
       }
       const { account, sshResults, sshError, launchError } = await switchAccountFromDialog(launchAccountId, client, launch)
@@ -2727,11 +2764,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
             <span className="account-email" title={maskAccountText(account.email)}>
               {maskAccountText(account.email)}
             </span>
-            {isCurrent && (
-              <span className="current-tag">
-                {t('accounts.status.current')}
-              </span>
-            )}
+            {renderAccountUsageBadges(account.id, isCurrent ? 'current-tag' : undefined)}
             {isDisabled && !isAccountNeedsReauth(account, verificationStatusMap) && (
               <span className="status-pill disabled" title={disabledTitle}>
                 <CircleAlert size={12} />
@@ -3052,6 +3085,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
               <Play size={12} />
             </button>
             <div className={styles.antigravityAccountMeta}>
+              {renderAccountUsageBadges(account.id)}
               {renderQueryNotice(account)}
               {issue?.kind === 'temporary' && (
                 <button type="button" className={styles.noteBtn} onClick={event => {
@@ -3241,11 +3275,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
                 <span className="account-email-text" title={maskAccountText(account.email)}>
                   {maskAccountText(account.email)}
                 </span>
-                {isCurrent && (
-                  <span className="mini-tag current">
-                    {t('accounts.status.current')}
-                  </span>
-                )}
+                {renderAccountUsageBadges(account.id, isCurrent ? 'mini-tag current' : undefined)}
                 {isPendingAntigravityAccount(account) && (
                   <span className="status-pill warning">{t('codex.pendingAuth.badge', '待授权')}</span>
                 )}
@@ -3502,6 +3532,8 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     confirmDeleteTag,
     copyAccountNoteValue,
     currentAccount,
+    hasLocalDesktopInstances,
+    renderAccountUsageBadges,
     customSortAccounts,
     customSortDropTargetId,
     deleteConfirm,
@@ -3685,7 +3717,8 @@ export function AccountsPage(props: AccountsPageProps) {
     {launchAccount && codexLaunch && <CodexPlatformLaunch key={launchAccount.id} platform="antigravity"
       accountId={launchAccount.id} accountLabel={label ?? ''} maskAccountText={controller.maskAccountText} badge={badge}
       onClose={() => { setCodexLaunch(false); closeLaunchDialog(); }} />}
-    {launchAccount && tier && !codexLaunch && <AntigravityLaunchDialog key={launchAccount.id}
+    {launchAccount && tier && !codexLaunch && <AntigravityAccountLaunchDialog key={launchAccount.id}
+      instancePickerEnabled={controller.hasLocalDesktopInstances}
       accountId={launchAccount.id}
       account={{ label: label ?? '', badge }}
       onOpenCodexLaunch={() => setCodexLaunch(true)}
@@ -3693,8 +3726,8 @@ export function AccountsPage(props: AccountsPageProps) {
       initialClient={controller.antigravityRuntimeTarget}
       primaryLabel={() => controller.t('antigravityLaunch.switchAndLaunch')}
       onClose={closeLaunchDialog}
-      onLaunch={(client, options) => confirmLaunchSwitch(client, true, options)}
-      onSwitchOnly={(client) => confirmLaunchSwitch(client, false)}
+      onLaunch={(client, options, instanceId) => confirmLaunchSwitch(client, true, options, instanceId)}
+      onSwitchOnly={(client, instanceId) => confirmLaunchSwitch(client, false, undefined, instanceId)}
       onSyncStandaloneAcp={isWindowsRuntime() ? async () => {
         await accountService.syncAntigravityStandaloneAcp(launchAccount.id)
         controller.setMessage((current) => ({

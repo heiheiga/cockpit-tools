@@ -142,6 +142,14 @@ struct ResetState {
     last_reset_remaining: HashMap<String, i32>,
     #[serde(default)]
     weekly_reset_boundaries: HashMap<String, i64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    weekly_quota_observations: HashMap<String, WeeklyQuotaObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WeeklyQuotaObservation {
+    remaining: i32,
+    updated_at: i64,
 }
 
 enum WakeupTargets {
@@ -287,6 +295,7 @@ fn apply_state(config: &PersistedWakeupState, runtime: HashMap<String, store::Ru
         previous.last_reset_trigger_timestamps = row.reset.last_reset_trigger_timestamps;
         previous.last_reset_trigger_at = row.reset.last_reset_trigger_at;
         previous.weekly_reset_boundaries = row.reset.weekly_reset_boundaries;
+        previous.weekly_quota_observations = row.reset.weekly_quota_observations;
         previous
             .last_reset_remaining
             .extend(row.reset.last_reset_remaining);
@@ -1177,8 +1186,26 @@ fn mark_reset_triggered(state: &mut ResetState, key: &str, reset_at: &str, now: 
 struct WeeklyResetTarget {
     account_id: String,
     model: String,
-    completed_boundary: i64,
+    completed_boundary: Option<i64>,
     next_boundary: Option<i64>,
+    observation: WeeklyQuotaObservation,
+}
+
+impl WeeklyResetTarget {
+    fn claim(self, reset: &mut ResetState, key: &str, now: i64) -> (String, String) {
+        let marker = self.completed_boundary.map_or_else(
+            || format!("early:{}", self.observation.updated_at),
+            |boundary| boundary.to_string(),
+        );
+        mark_reset_triggered(reset, key, &marker, now);
+        if let Some(boundary) = self.next_boundary {
+            reset.weekly_reset_boundaries.insert(key.to_owned(), boundary);
+        } else {
+            reset.weekly_reset_boundaries.remove(key);
+        }
+        reset.weekly_quota_observations.insert(key.to_owned(), self.observation);
+        (self.account_id, self.model)
+    }
 }
 
 fn observe_weekly_resets(
@@ -1245,34 +1272,54 @@ fn observe_weekly_resets(
             };
             let next_boundary = reported_boundary.filter(|boundary| *boundary > now);
             let key = serde_json::json!([account.id, model]).to_string();
-            let Some(previous) = reset.weekly_reset_boundaries.get(&key).copied() else {
-                if let Some(boundary) = next_boundary {
-                    reset.weekly_reset_boundaries.insert(key, boundary);
-                }
-                continue;
+            let previous = reset.weekly_reset_boundaries.get(&key).copied();
+            let already_claimed = previous.is_some_and(|boundary| {
+                reset.last_reset_trigger_timestamps.get(&key) == Some(&boundary.to_string())
+            });
+            let updated_at = quota.quota_summary_updated_at.unwrap_or(quota.last_updated);
+            let observation = WeeklyQuotaObservation {
+                remaining,
+                updated_at,
             };
-            let already_claimed = reset
-                .last_reset_trigger_timestamps
-                .get(&key)
-                .is_some_and(|claimed| claimed == &previous.to_string());
-            if previous > now || already_claimed {
-                // An adjusted future deadline does not signal a completed reset.
-                if let Some(boundary) = next_boundary {
-                    reset.weekly_reset_boundaries.insert(key, boundary);
-                }
-            } else if quota.quota_summary_updated_at.unwrap_or(quota.last_updated)
-                >= previous.div_euclid(1000)
-                && (next_boundary.is_some() || remaining == 100)
-            {
+            let last = reset.weekly_quota_observations.get(&key);
+            if last.is_some_and(|last| updated_at < last.updated_at) {
+                continue;
+            }
+            let early = remaining == 100
+                && (reported_boundary.is_none() || next_boundary.is_some())
+                && !(already_claimed && previous == next_boundary)
+                && last.is_some_and(|last| {
+                    (0..100).contains(&last.remaining) && last.updated_at < updated_at
+                });
+            let expired = previous.filter(|boundary| {
+                *boundary <= now
+                    && updated_at >= boundary.div_euclid(1000)
+                    && (next_boundary.is_some() || remaining == 100)
+                    && !already_claimed
+            });
+            if early || expired.is_some() {
+                // Keep the recovery pending until the reset claim commits.
                 due.insert(
                     key,
                     WeeklyResetTarget {
                         account_id: account.id.clone(),
                         model: (*model).clone(),
-                        completed_boundary: previous,
+                        completed_boundary: expired.or_else(|| {
+                            previous.filter(|_| previous == next_boundary)
+                        }),
                         next_boundary,
+                        observation,
                     },
                 );
+                continue;
+            }
+            if last.is_none_or(|last| updated_at > last.updated_at) {
+                reset.weekly_quota_observations.insert(key.clone(), observation);
+            }
+            if let Some(boundary) = next_boundary {
+                if previous.is_none_or(|previous| previous > now || already_claimed) {
+                    reset.weekly_reset_boundaries.insert(key, boundary);
+                }
             }
         }
     }
@@ -1293,27 +1340,21 @@ async fn handle_weekly_reset_task(app: &AppHandle, task: &WakeupTask, now: i64, 
             .get(&expected.id)
             .cloned()
             .unwrap_or_default();
-        let previous_boundaries = reset.weekly_reset_boundaries.clone();
+        let previous = reset.clone();
         let due = observe_weekly_resets(&accounts, &expected.schedule, &mut reset, now);
-        if previous_boundaries != reset.weekly_reset_boundaries {
-            wakeup_store()?.save_weekly_boundaries(&expected.id, &reset.weekly_reset_boundaries)?;
-            guard.reset_states.insert(expected.id, reset.clone());
+        if previous.weekly_reset_boundaries != reset.weekly_reset_boundaries
+            || previous.weekly_quota_observations != reset.weekly_quota_observations
+        {
+            wakeup_store()?.save_weekly_observations(&expected.id, &reset)?;
+            guard.reset_states.insert(expected.id.clone(), reset.clone());
         }
         if !can_run || due.is_empty() {
             return Ok(None);
         }
         let mut pairs = HashMap::new();
         for (key, target) in due {
-            mark_reset_triggered(
-                &mut reset,
-                &key,
-                &target.completed_boundary.to_string(),
-                now,
-            );
-            if let Some(boundary) = target.next_boundary {
-                reset.weekly_reset_boundaries.insert(key.clone(), boundary);
-            }
-            pairs.insert(key, (target.account_id, target.model));
+            let pair = target.claim(&mut reset, &key, now);
+            pairs.insert(key, pair);
         }
         Ok::<_, String>(Some(ResetPlan {
             pairs,
