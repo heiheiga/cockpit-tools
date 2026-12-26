@@ -113,6 +113,7 @@
     "pathLabel": "Başlatma yolu",
     "switchAndCopy": "Değiştir ve kopyala",
     "sharedInstanceStart": "Ortak hesabı değiştir ve başlat",
+    "namedDesktopSwitchHint": "Yalnızca geçiş yapmak, hesabı bu örnek için kaydeder. Değişiklik, örnek başlatıldığında veya yeniden başlatıldığında uygulanır.",
     "desktopSwitchHint": "Yalnızca geçiş, oturum bilgilerini günceller. Açık istemci önceki hesabı kullanmaya devam edebilir. Geçiş yapıp başlatmak istemciyi yeniden açar. Projeler yoksa hesabı ve örneği kontrol edin.",
     "desktopSignInHint": "Bu hesap için kayıtlı Google yetkilendirmesinde Antigravity masaüstü uygulamasının yeni sürümlerinin gerektirdiği bir izin eksik. Uygulama oturumunuzu kapatırsa hesabı Google ile yeniden yetkilendirin.",
     "ideSharedAccountHint": "Antigravity IDE 2.6 ve sonraki sürümlerde tüm örnekler aynı Google oturumunu paylaşır. Burada hesap değiştirmek diğer açık örnekleri de etkiler.",

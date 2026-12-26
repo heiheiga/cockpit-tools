@@ -1,0 +1,168 @@
+name: Custom Windows x64 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag for the Windows installer release
+        required: true
+        type: string
+
+concurrency:
+  group: custom-windows-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  test-wakeups:
+    name: Test weekly quota reset wakeups (Linux)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libnm-dev patchelf
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore host build cache
+        uses: ./.github/actions/host-build-cache
+        with:
+          target: linux-x86_64
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Sync versions and build frontend
+        run: |
+          npm run sync-version
+          npm exec -- vite build
+
+      - name: Run manual weekly reset Rust tests
+        run: cargo test --locked --package cockpit-tools --lib -- manual_weekly_reset --nocapture
+
+  build-windows:
+    name: Build Windows x64 installers
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      WINDOWS_TARGET: x86_64-pc-windows-msvc
+      WINDOWS_BUNDLES: msi,nsis
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Restore host build cache
+        uses: ./.github/actions/host-build-cache
+        with:
+          target: windows
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Sync versions
+        run: npm run sync-version
+
+      - name: Build production frontend
+        run: npm exec -- vite build
+
+      # The Tauri wrapper builds and stages the cockpit-cli sidecar.
+      - name: Build MSI and NSIS installers
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          config=(--config src-tauri/tauri.prebuilt-frontend.conf.json)
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > src-tauri/tauri.custom-windows-ci.conf.json
+            config+=(--config src-tauri/tauri.custom-windows-ci.conf.json)
+          fi
+          node scripts/tauri.cjs build --ci --target "$WINDOWS_TARGET" --bundles "$WINDOWS_BUNDLES" "${config[@]}"
+
+      - name: Check Windows runtime imports
+        shell: pwsh
+        run: |
+          $release = "target/$env:WINDOWS_TARGET/release"
+          ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/cockpit-tools.exe","$release/cockpit-cli.exe"
+
+      - name: Verify and upload Windows installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle="target/$WINDOWS_TARGET/release/bundle"
+          msi=("$bundle"/msi/*.msi)
+          nsis=("$bundle"/nsis/*-setup.exe)
+          if (( ${#msi[@]} == 0 || ${#nsis[@]} == 0 )); then
+            echo 'Expected both MSI and NSIS installers in the Tauri bundle output.' >&2
+            exit 1
+          fi
+          mkdir -p dist-installers
+          cp "${msi[@]}" "${nsis[@]}" dist-installers/
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installers
+          path: dist-installers/*
+          retention-days: 3
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish installers to this repository
+    needs: [test-wakeups, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-installers
+          path: dist-installers
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          shopt -s nullglob
+          files=(dist-installers/*.msi dist-installers/*-setup.exe)
+          if (( ${#files[@]} < 2 )); then
+            echo 'Expected both MSI and NSIS installers before publishing.' >&2
+            exit 1
+          fi
+          gh release create --target "$GITHUB_SHA" --title "$RELEASE_TAG" --generate-notes -- \
+            "$RELEASE_TAG" "${files[@]}"

@@ -1,4 +1,4 @@
-use crate::models::codex::CodexAccount;
+use crate::models::codex::{CodexAccount, CodexQuota};
 use crate::modules::{account, codex_account, codex_local_access, logger, process};
 use super::wakeup_history_store::{self, HistoryRow, HistoryStore};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -197,6 +197,56 @@ pub(super) struct QuotaResetPlan {
     pub reset_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct WeeklyQuotaObservation {
+    remaining: i32,
+    reset_at: Option<i64>,
+    updated_at: i64,
+    pub early_reset_at: Option<i64>,
+    pub superseded_reset_at: Option<i64>,
+}
+
+impl WeeklyQuotaObservation {
+    pub(super) fn update(
+        observations: &mut HashMap<String, Self>,
+        account_id: &str,
+        quota: &CodexQuota,
+        updated_at: i64,
+        now: i64,
+    ) -> bool {
+        if updated_at <= 0 || updated_at > now || quota.weekly_window_present == Some(false) {
+            return false;
+        }
+        let previous = observations.get(account_id);
+        if previous.is_some_and(|old| old.updated_at >= updated_at) {
+            return false;
+        }
+        let reset_at = quota.weekly_reset_time.filter(|&at| at > 0);
+        // Use the quota refresh time so a delayed scheduler tick can still
+        // distinguish an early recovery from the previous window's expiry.
+        let recovery = previous.filter(|old| {
+            (0..100).contains(&old.remaining)
+                && quota.weekly_percentage == 100
+                && old.reset_at != reset_at
+                && old.reset_at.is_none_or(|at| at > updated_at)
+                && reset_at.is_none_or(|at| at > updated_at)
+        });
+        let next = Self {
+            remaining: quota.weekly_percentage,
+            reset_at,
+            updated_at,
+            early_reset_at: recovery
+                .map(|_| updated_at)
+                .or_else(|| previous.and_then(|old| old.early_reset_at)),
+            superseded_reset_at: recovery
+                .map(|old| old.reset_at)
+                .unwrap_or_else(|| previous.and_then(|old| old.superseded_reset_at)),
+        };
+        observations.insert(account_id.to_owned(), next);
+        true
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexWakeupModelPreset {
@@ -246,6 +296,8 @@ pub struct CodexWakeupTask {
     pub stagger_progress: Option<CodexWakeupStaggerProgress>,
     #[serde(skip)]
     pub(super) quota_reset_plan: Option<QuotaResetPlan>,
+    #[serde(skip)]
+    pub(super) weekly_quota_observations: HashMap<String, WeeklyQuotaObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2297,6 +2349,7 @@ fn normalize_task(raw: &CodexWakeupTask) -> CodexWakeupTask {
         next_run_at: raw.next_run_at,
         stagger_progress: raw.stagger_progress.clone(),
         quota_reset_plan: raw.quota_reset_plan.clone(),
+        weekly_quota_observations: raw.weekly_quota_observations.clone(),
         execution_mode: raw
             .execution_mode
             .as_ref()
@@ -2417,7 +2470,7 @@ pub fn cancel_stagger_round(task_id: &str) -> Result<CodexWakeupState, String> {
     Ok(state)
 }
 
-pub(super) use task_state::save_quota_reset_plans;
+pub(super) use task_state::save_quota_reset_timing;
 
 pub fn load_overview() -> Result<CodexWakeupOverview, String> {
     let runtime = wakeup_runtime_status();

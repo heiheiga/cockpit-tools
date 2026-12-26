@@ -1,5 +1,7 @@
-use crate::models::codex::CodexQuota;
-use crate::modules::codex_wakeup::{is_staggered_quota_reset, stagger, QuotaResetPlan};
+use crate::models::codex::{CodexAccount, CodexQuota};
+use crate::modules::codex_wakeup::{
+    is_staggered_quota_reset, stagger, QuotaResetPlan, WeeklyQuotaObservation,
+};
 use crate::modules::{codex_account, codex_local_access, codex_wakeup, logger};
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use std::collections::{HashMap, HashSet};
@@ -66,37 +68,55 @@ fn build_local_datetime(date: chrono::NaiveDate, minutes: i32) -> Option<DateTim
         })
 }
 
-struct QuotaResetTiming {
-    plan: Option<QuotaResetPlan>,
-    due: Option<i64>,
-    next: Option<i64>,
-    blocked: HashMap<String, i64>,
+pub(super) struct QuotaResetTiming {
+    pub(super) plan: Option<QuotaResetPlan>,
+    pub(super) weekly_observations: HashMap<String, WeeklyQuotaObservation>,
+    pub(super) due: Option<i64>,
+    pub(super) next: Option<i64>,
+    pub(super) blocked: HashMap<String, i64>,
 }
 
 fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaResetTiming {
-    let mut timing = QuotaResetTiming {
-        plan: None,
-        due: None,
-        next: None,
-        blocked: HashMap::new(),
-    };
     let pool;
     let account_ids = if task.use_api_service_pool {
         pool = match codex_local_access::configured_active_pool_member_ids() {
             Ok(ids) => ids,
             Err(error) => {
                 logger::log_warn(&format!("[CodexWakeup] 无法读取账号池重置计划: {error}"));
-                timing.plan = task.quota_reset_plan.clone();
-                return timing;
+                return QuotaResetTiming {
+                    plan: task.quota_reset_plan.clone(),
+                    weekly_observations: task.weekly_quota_observations.clone(),
+                    due: None,
+                    next: None,
+                    blocked: HashMap::new(),
+                };
             }
         };
         &pool
     } else {
         &task.account_ids
     };
-    if account_ids.is_empty() {
-        return timing;
-    }
+    let accounts = if task.use_api_service_pool {
+        account_ids.iter().filter_map(|id| codex_account::load_account(id))
+            .filter(codex_wakeup::is_pool_wakeup_account).collect::<Vec<_>>()
+    } else {
+        codex_account::load_indexed_accounts_by_ids(account_ids)
+    };
+    quota_reset_timing_for_accounts(task, &accounts, now)
+}
+
+pub(super) fn quota_reset_timing_for_accounts(
+    task: &codex_wakeup::CodexWakeupTask,
+    accounts: &[CodexAccount],
+    now: i64,
+) -> QuotaResetTiming {
+    let mut timing = QuotaResetTiming {
+        plan: None,
+        weekly_observations: task.weekly_quota_observations.clone(),
+        due: None,
+        next: None,
+        blocked: HashMap::new(),
+    };
     let quota_reset_window = task
         .schedule
         .quota_reset_window
@@ -106,20 +126,39 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
     let include_secondary =
         quota_reset_window == "either" || quota_reset_window == "secondary_window";
 
-    let accounts = if task.use_api_service_pool {
-        account_ids.iter().filter_map(|id| codex_account::load_account(id))
-            .filter(codex_wakeup::is_pool_wakeup_account).collect::<Vec<_>>()
-    } else {
-        codex_account::load_indexed_accounts_by_ids(account_ids)
-    };
     let after = task.last_run_at.unwrap_or(task.created_at);
+    timing.weekly_observations.retain(|id, _| {
+        include_secondary && accounts.iter().any(|account| account.id == *id)
+    });
     // Compare each scheduled event with the last exhausted window, even on a late tick.
-    for account in &accounts {
+    for account in accounts {
         if let Some(reset) = codex_local_access::known_quota_reset_at(account, after) {
             timing.blocked.insert(account.id.clone(), reset);
         }
     }
     let delay = i64::from(task.schedule.quota_reset_delay_minutes.unwrap_or(0)) * 60;
+    for account in accounts.iter().filter(|_| include_secondary) {
+        if let Some(quota) = account.quota.as_ref().filter(|_| account.quota_error.is_none()) {
+            WeeklyQuotaObservation::update(
+                &mut timing.weekly_observations, &account.id, quota,
+                account.usage_updated_at.unwrap_or(0), now,
+            );
+        }
+        // The durable batch claim advances last_run_at. Compare it with the
+        // delayed due time so a primary run during the delay leaves this event pending.
+        if let Some(due) = timing.weekly_observations.get(&account.id)
+            .and_then(|observation| observation.early_reset_at)
+            .and_then(|at| at.checked_add(delay))
+            .filter(|&due| due > after)
+        {
+            let eligible = due.max(timing.blocked.get(&account.id).copied().unwrap_or(0));
+            if eligible <= now {
+                timing.due = Some(timing.due.map_or(due, |current| current.max(due)));
+            } else {
+                timing.next = Some(timing.next.map_or(eligible, |current| current.min(eligible)));
+            }
+        }
+    }
     let observed = accounts.iter().flat_map(|account| {
         let quota = account.quota.as_ref();
         [
@@ -141,7 +180,11 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
     });
     let retained = retained.map(|plan| (plan.account_id.as_str(), plan.primary, plan.reset_at));
     for (account_id, primary, reset_at) in observed.chain(retained) {
-        if reset_at <= 0 || reset_at <= after {
+        if reset_at <= 0 || reset_at <= after
+            || (!primary && timing.weekly_observations.get(account_id).is_some_and(|observation| {
+                observation.superseded_reset_at == Some(reset_at)
+            }))
+        {
             continue;
         }
         let Some(due) = reset_at.checked_add(delay) else {
@@ -748,7 +791,7 @@ async fn run_scheduler_once(app: &AppHandle) {
         let state = codex_wakeup::load_state_for_scheduler()?;
         let now = Local::now();
         let due_tasks = if state.enabled && crate::modules::tray_layout::is_platform_enabled("codex") {
-            let mut plans = Vec::new();
+            let mut updates = Vec::new();
             let due = state.tasks.iter().filter(|task| task.enabled).filter_map(|task| {
                 if task.schedule.kind != "quota_reset" {
                     return current_due_at(task, now).map(|due| (task.id.clone(), ScheduledRun::Due(due), false));
@@ -758,13 +801,16 @@ async fn run_scheduler_once(app: &AppHandle) {
                     return Some((task.id.clone(), ScheduledRun::Stagger, true));
                 }
                 let timing = quota_reset_timing(task, now.timestamp());
-                if task.quota_reset_plan != timing.plan {
-                    plans.push((task, timing.plan));
+                let due = timing.due;
+                if task.quota_reset_plan != timing.plan
+                    || task.weekly_quota_observations != timing.weekly_observations
+                {
+                    updates.push((task, timing));
                 }
-                timing.due.map(|due| (task.id.clone(), ScheduledRun::Due(due), true))
+                due.map(|due| (task.id.clone(), ScheduledRun::Due(due), true))
             }).collect::<Vec<_>>();
-            if !plans.is_empty() {
-                if let Err(error) = codex_wakeup::save_quota_reset_plans(plans) {
+            if !updates.is_empty() {
+                if let Err(error) = codex_wakeup::save_quota_reset_timing(updates) {
                     logger::log_warn(&format!("[CodexWakeup] 保存额度重置计划失败: {error}"));
                 }
             }

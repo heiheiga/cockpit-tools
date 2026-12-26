@@ -113,6 +113,7 @@
     "pathLabel": "Cesta ke spuštění",
     "switchAndCopy": "Přepnout a kopírovat",
     "sharedInstanceStart": "Přepnout sdílený účet a spustit",
+    "namedDesktopSwitchHint": "Pouhé přepnutí uloží účet pro tuto instanci. Změna se projeví po spuštění nebo restartování instance.",
     "desktopSwitchHint": "Samotné přepnutí aktualizuje přihlašovací údaje. Otevřený klient může dál používat původní účet. Přepnutí se spuštěním klienta znovu otevře. Pokud chybí projekty, ověřte účet a instanci.",
     "desktopSignInHint": "V uloženém oprávnění tohoto účtu Google chybí přístup, který vyžadují novější verze aplikace Antigravity pro počítače. Pokud vás aplikace odhlásí, znovu účet autorizujte přes Google.",
     "ideSharedAccountHint": "Od verze Antigravity IDE 2.6 sdílejí všechny instance jedno přihlášení ke Googlu. Přepnutí účtu zde ovlivní i ostatní otevřené instance.",

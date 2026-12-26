@@ -89,3 +89,73 @@ fn quota_skips_are_neither_successes_nor_failures() {
     records.push(failure);
     assert_eq!(batch_outcome(&records), ("error", 1, 1));
 }
+
+#[test]
+fn manual_weekly_reset_claims_codex_batch_once_after_delay() {
+    use crate::models::codex::{CodexAccount, CodexTokens};
+    use crate::modules::codex_wakeup_scheduler::quota_reset_timing_for_accounts;
+
+    for (window, delay, next) in [("either", 0, Some(9000)), ("secondary_window", 2, None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = run_store::RunStore::new(dir.path().join("codex_wakeup_tasks.json"));
+        let task: CodexWakeupTask = serde_json::from_value(json!({
+            "id": "weekly", "name": "weekly", "enabled": true,
+            "createdAt": 1, "updatedAt": 1, "accountIds": ["account"],
+            "schedule": {
+                "kind": "quota_reset",
+                "quotaResetWindow": window,
+                "quotaResetDelayMinutes": delay
+            }
+        })).unwrap();
+        let mut state = CodexWakeupState { enabled: true, tasks: vec![task], ..Default::default() };
+        store.save_rules(&state, &[]).unwrap();
+        let mut account = CodexAccount::new("account".into(), "account@example.invalid".into(), CodexTokens {
+            id_token: String::new(), access_token: String::new(), refresh_token: None,
+        });
+        let mut snapshot = quota();
+        snapshot.hourly_percentage = 100;
+        snapshot.hourly_reset_time = Some(9900);
+        for (at, remaining, reset) in [(100, 100, 500), (110, 10, 500), (120, 10, 550)] {
+            snapshot.weekly_percentage = remaining;
+            snapshot.weekly_reset_time = Some(reset);
+            account.quota = Some(snapshot.clone());
+            account.usage_updated_at = Some(at);
+            let task = &mut state.tasks[0];
+            let timing = quota_reset_timing_for_accounts(task, std::slice::from_ref(&account), at);
+            assert_eq!(timing.due, None);
+            task.weekly_quota_observations = timing.weekly_observations;
+            task.quota_reset_plan = timing.plan;
+        }
+        snapshot.weekly_percentage = 100;
+        snapshot.weekly_reset_time = next;
+        account.quota = Some(snapshot);
+        account.usage_updated_at = Some(130);
+        let task = &mut state.tasks[0];
+        let due_at = 130 + i64::from(delay) * 60;
+        let timing = quota_reset_timing_for_accounts(task, std::slice::from_ref(&account), 130);
+        if delay == 0 {
+            assert_eq!(timing.due, Some(due_at));
+        } else {
+            assert_eq!(timing.due, None);
+            assert_eq!(timing.next, Some(due_at));
+        }
+        task.weekly_quota_observations = timing.weekly_observations;
+        task.quota_reset_plan = timing.plan;
+        store.save_run(task).unwrap();
+
+        let mut reopened = store.load().unwrap();
+        let timing = quota_reset_timing_for_accounts(&reopened.tasks[0], std::slice::from_ref(&account), due_at);
+        assert_eq!(timing.due, Some(due_at));
+        let claimed = task_state::claim_in_state(&mut reopened, "weekly", timing.due, true, due_at).unwrap();
+        store.save_run(&claimed).unwrap();
+        // Poll both the cached snapshot and a newer snapshot that still reports 100%.
+        for fresh in [false, true] {
+            if fresh {
+                account.usage_updated_at = Some(due_at + 2);
+            }
+            let task = &store.load().unwrap().tasks[0];
+            let timing = quota_reset_timing_for_accounts(task, std::slice::from_ref(&account), due_at + 2);
+            assert_eq!(timing.due, None);
+        }
+    }
+}

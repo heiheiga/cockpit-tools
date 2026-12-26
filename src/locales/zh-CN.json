@@ -113,6 +113,7 @@
     "pathLabel": "启动路径",
     "switchAndCopy": "切换并复制",
     "sharedInstanceStart": "切换共享账号并启动",
+    "namedDesktopSwitchHint": "仅切换会保存该实例的账号，启动或重启实例后生效。",
     "desktopSwitchHint": "仅切号会更新登录凭据，不会重启。已打开的客户端可能仍使用原账号。切换并启动会重新打开客户端。若项目列表为空，请先核对账号和实例。",
     "desktopSignInHint": "此账号保存的 Google 授权缺少新版 Antigravity 桌面端所需的权限。如果客户端自动退出登录，请用 Google 重新授权此账号。",
     "ideSharedAccountHint": "Antigravity IDE 2.6 及以上版本的所有实例共用 Google 登录。在这里切号也会影响其他已打开的实例。",

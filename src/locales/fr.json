@@ -113,6 +113,7 @@
     "pathLabel": "Chemin de lancement",
     "switchAndCopy": "Changer et copier",
     "sharedInstanceStart": "Changer de compte partagé et lancer",
+    "namedDesktopSwitchHint": "Basculer uniquement enregistre le compte pour cette instance. Le changement prend effet au démarrage ou au redémarrage de l’instance.",
     "desktopSwitchHint": "Le changement seul met à jour les identifiants. Le client ouvert peut garder l’ancien compte. Le changement avec lancement rouvre le client. Si les projets manquent, vérifiez le compte et l’instance.",
     "desktopSignInHint": "L’autorisation Google enregistrée pour ce compte ne comprend pas une permission requise par les versions récentes d’Antigravity pour ordinateur. Si l’application vous déconnecte, autorisez à nouveau le compte avec Google.",
     "ideSharedAccountHint": "Depuis Antigravity IDE 2.6, toutes les instances partagent la même connexion Google. Changer de compte ici affecte aussi les autres instances ouvertes.",

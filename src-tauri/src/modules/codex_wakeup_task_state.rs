@@ -91,8 +91,8 @@ pub(super) fn claim_in_state(
     Some(task.clone())
 }
 
-pub(in crate::modules) fn save_quota_reset_plans(
-    plans: Vec<(&CodexWakeupTask, Option<QuotaResetPlan>)>,
+pub(in crate::modules) fn save_quota_reset_timing(
+    updates: Vec<(&CodexWakeupTask, crate::modules::codex_wakeup_scheduler::QuotaResetTiming)>,
 ) -> Result<(), String> {
     let _lock = TASKS_LOCK.lock().map_err(|_| "获取 Codex 唤醒任务锁失败")?;
     let _file_lock = lock_task_state()?;
@@ -101,7 +101,7 @@ pub(in crate::modules) fn save_quota_reset_plans(
         return Ok(());
     }
     let store = run_store()?;
-    for (previous, plan) in plans {
+    for (previous, timing) in updates {
         let Some(task) = state.tasks.iter_mut().find(|task| task.id == previous.id) else {
             continue;
         };
@@ -111,8 +111,10 @@ pub(in crate::modules) fn save_quota_reset_plans(
             && task.use_api_service_pool == previous.use_api_service_pool
             && task.last_run_at == previous.last_run_at
             && task.quota_reset_plan == previous.quota_reset_plan
+            && task.weekly_quota_observations == previous.weekly_quota_observations
         {
-            task.quota_reset_plan = plan;
+            task.quota_reset_plan = timing.plan;
+            task.weekly_quota_observations = timing.weekly_observations;
             store.save_run(task)?;
         }
     }

@@ -2,9 +2,9 @@
 use super::{
     is_staggered_quota_reset,
     run_store::{error, RunStore},
-    CodexWakeupStaggerProgress, CodexWakeupState, CodexWakeupTask,
+    CodexWakeupStaggerProgress, CodexWakeupState, CodexWakeupTask, WeeklyQuotaObservation,
 };
-use crate::models::codex::CodexQuota;
+use crate::models::codex::{CodexAccount, CodexQuota};
 use crate::modules::{codex_account, codex_wakeup_scheduler};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -201,8 +201,17 @@ impl Anchor {
         let window = task.schedule.quota_reset_window.as_deref();
         let delay = i64::from(task.schedule.quota_reset_delay_minutes.unwrap_or(0)) * 60;
         let after = self.consumed.max(task.created_at);
-        let mut due = None;
-        let mut next = None;
+        let weekly = task.weekly_quota_observations.get(&task.account_ids[0]);
+        let superseded = weekly.and_then(|observation| observation.superseded_reset_at);
+        if superseded.is_some() && self.secondary == superseded {
+            self.secondary = None;
+        }
+        let early = weekly
+            .and_then(|observation| observation.early_reset_at)
+            .filter(|&at| at > after && window != Some("primary_window")
+                && q.weekly_window_present != Some(false));
+        let mut due = early.filter(|at| at.saturating_add(delay) <= now);
+        let mut next = early.filter(|at| at.saturating_add(delay) > now);
         for (saved, observed, enabled) in [
             (
                 &mut self.primary,
@@ -211,7 +220,7 @@ impl Anchor {
             ),
             (
                 &mut self.secondary,
-                q.weekly_reset_time,
+                q.weekly_reset_time.filter(|&at| Some(at) != superseded),
                 window != Some("primary_window") && q.weekly_window_present != Some(false),
             ),
         ] {
@@ -251,18 +260,35 @@ fn effective_due(planned: i64, last: Option<i64>, seconds: i64) -> i64 {
     last.map_or(planned, |t| planned.max(t.saturating_add(seconds)))
 }
 
+fn observe_anchor_weekly_quota(task: &mut CodexWakeupTask, account: &CodexAccount, now: i64) -> bool {
+    if task.schedule.quota_reset_window.as_deref() == Some("primary_window")
+        || account.quota_error.is_some()
+    {
+        return false;
+    }
+    account.quota.as_ref().is_some_and(|quota| {
+        WeeklyQuotaObservation::update(
+            &mut task.weekly_quota_observations, &account.id, quota,
+            account.usage_updated_at.unwrap_or(0), now,
+        )
+    })
+}
+
 pub(in crate::modules) fn next_run_at(task: &CodexWakeupTask, now: i64) -> Option<i64> {
     if let Some(due) = task.stagger_progress.as_ref().and_then(|p| p.next_due_at) {
         return Some(due);
     }
-    let quota = codex_account::load_account(&task.account_ids[0])?.quota?;
+    let account = codex_account::load_account(&task.account_ids[0])?;
+    let quota = account.quota.as_ref()?;
+    let mut task = task.clone();
+    observe_anchor_weekly_quota(&mut task, &account, now);
     let db = super::run_store().ok()?.open().ok()?;
-    let mut anchor = Anchor::read(&db, task).ok()?;
-    let (_, planned) = anchor.observe(task, &quota, now)?;
+    let mut anchor = Anchor::read(&db, &task).ok()?;
+    let (_, planned) = anchor.observe(&task, quota, now)?;
     Some(effective_due(
         planned,
-        last_dispatch(&db, task).ok()?,
-        interval(task),
+        last_dispatch(&db, &task).ok()?,
+        interval(&task),
     ))
 }
 
@@ -512,25 +538,28 @@ pub(in crate::modules) fn tick(task_id: &str) -> Result<Tick, String> {
     let _lock = super::TASKS_LOCK.lock().map_err(|_| "CODEX_WAKEUP_LOCK")?;
     let _file = super::task_state::lock_task_state()?;
     let mut state = super::read_state_file()?;
-    let Some(task) = state
+    let Some(mut task) = state
         .tasks
         .iter()
         .find(|t| t.id == task_id && state.enabled && t.enabled && is_staggered_quota_reset(t))
+        .cloned()
     else {
         return Ok(Tick::Idle);
     };
     let anchor = codex_account::load_account_checked(&task.account_ids[0])?;
     let quota = anchor.as_ref().and_then(|a| a.quota.as_ref());
     let now = super::now_ts();
+    let observed = anchor.as_ref()
+        .is_some_and(|account| observe_anchor_weekly_quota(&mut task, account, now));
     let mut db = super::run_store()?.open()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     recover(&tx, task_id).map_err(error)?;
     if let Some(q) = quota {
-        advance_anchor(&tx, task, q, now).map_err(error)?;
+        advance_anchor(&tx, &task, q, now).map_err(error)?;
     }
-    let claim = claim_one(&tx, task, now, |pos, id| {
+    let claim = claim_one(&tx, &task, now, |pos, id| {
         if pos == 0 {
             return Ok(if quota.is_none_or(|q| blocked_until(q, now).is_some()) {
                 ItemGate::Defer
@@ -546,14 +575,20 @@ pub(in crate::modules) fn tick(task_id: &str) -> Result<Tick, String> {
         }))
     })?;
     let outcome = if let Some(claim) = claim {
-        let claimed = super::task_state::claim_in_state(&mut state, task_id, None, true, now)
+        let mut claimed = super::task_state::claim_in_state(&mut state, task_id, None, true, now)
             .ok_or_else(super::cancelled_error)?;
+        claimed.weekly_quota_observations = task.weekly_quota_observations;
         RunStore::save_run_in(&tx, &claimed)?;
         Tick::Dispatch(Box::new(claimed), claim)
-    } else if progress(&tx, task).map_err(error)? != task.stagger_progress {
-        Tick::Changed
     } else {
-        Tick::Idle
+        if observed {
+            RunStore::save_run_in(&tx, &task)?;
+        }
+        if progress(&tx, &task).map_err(error)? != task.stagger_progress {
+            Tick::Changed
+        } else {
+            Tick::Idle
+        }
     };
     tx.commit().map_err(error)?;
     Ok(outcome)
@@ -741,6 +776,48 @@ mod tests {
         dispatched(db, &c.id, now).unwrap();
         finish(db, &c.id, success).unwrap();
         c.account_id
+    }
+
+    #[test]
+    fn manual_weekly_reset_opens_one_codex_stagger_round() {
+        let (_dir, store) = store();
+        let db = store.open().unwrap();
+        let mut task = task();
+        task.schedule.quota_reset_window = Some("secondary_window".into());
+        task.schedule.quota_reset_delay_minutes = Some(2);
+        let anchor_id = task.account_ids[0].clone();
+        let mut state = CodexWakeupState::default();
+        state.enabled = true;
+        state.tasks.push(task.clone());
+        store.save_rules(&state, &[]).unwrap();
+
+        let mut q = quota(18000);
+        q.weekly_window_present = Some(true);
+        for (at, remaining, reset) in [(100, 100, 500), (110, 10, 500), (120, 10, 550)] {
+            q.weekly_percentage = remaining;
+            q.weekly_reset_time = Some(reset);
+            WeeklyQuotaObservation::update(&mut task.weekly_quota_observations, &anchor_id, &q, at, at);
+            advance_anchor(&db, &task, &q, at).unwrap();
+            assert!(claim(&db, &task, at).is_none());
+        }
+
+        q.weekly_percentage = 100;
+        q.weekly_reset_time = Some(9000);
+        WeeklyQuotaObservation::update(&mut task.weekly_quota_observations, &anchor_id, &q, 400, 400);
+        advance_anchor(&db, &task, &q, 400).unwrap();
+        assert!(claim(&db, &task, 519).is_none());
+        store.save_run(&task).unwrap();
+
+        let db = store.open().unwrap();
+        let mut task = store.load().unwrap().tasks.remove(0);
+        advance_anchor(&db, &task, &q, 520).unwrap();
+        assert_eq!(send(&db, &task, 520, true), anchor_id);
+        WeeklyQuotaObservation::update(&mut task.weekly_quota_observations, &anchor_id, &q, 670, 670);
+        advance_anchor(&db, &task, &q, 670).unwrap();
+        assert!(claim(&db, &task, 670).is_none());
+        let rounds: i64 = db.query_row("SELECT count(*) FROM stagger_rounds", [], |r| r.get(0)).unwrap();
+        assert_eq!(rounds, 1);
+        assert_eq!(progress(&db, &task).unwrap().unwrap().next_due_at, Some(1120));
     }
 
     #[test]

@@ -113,6 +113,7 @@
     "pathLabel": "Jalur peluncuran",
     "switchAndCopy": "Ganti dan salin",
     "sharedInstanceStart": "Ganti akun bersama dan jalankan",
+    "namedDesktopSwitchHint": "Hanya alihkan akan menyimpan akun untuk instans ini. Perubahan berlaku saat instans dimulai atau dimulai ulang.",
     "desktopSwitchHint": "Beralih saja memperbarui kredensial. Aplikasi yang terbuka mungkin tetap memakai akun lama. Beralih dan jalankan membuka ulang aplikasi. Jika proyek tidak terlihat, periksa akun dan instans.",
     "desktopSignInHint": "Otorisasi Google yang tersimpan untuk akun ini tidak mencakup izin yang diperlukan oleh versi terbaru aplikasi desktop Antigravity. Jika aplikasi mengeluarkan Anda, otorisasi ulang akun melalui Google.",
     "ideSharedAccountHint": "Mulai Antigravity IDE 2.6, semua instans memakai satu sesi login Google. Mengganti akun di sini juga memengaruhi instans lain yang sedang terbuka.",

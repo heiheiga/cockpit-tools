@@ -113,6 +113,7 @@
     "pathLabel": "Ścieżka uruchamiania",
     "switchAndCopy": "Przełącz i skopiuj",
     "sharedInstanceStart": "Zmień wspólne konto i uruchom",
+    "namedDesktopSwitchHint": "Samo przełączenie zapisuje konto dla tej instancji. Zmiana zacznie obowiązywać po uruchomieniu lub ponownym uruchomieniu instancji.",
     "desktopSwitchHint": "Samo przełączenie aktualizuje dane logowania. Otwarty klient może nadal używać poprzedniego konta. Przełączenie z uruchomieniem ponownie otwiera klienta. Jeśli brakuje projektów, sprawdź konto i instancję.",
     "desktopSignInHint": "W zapisanej autoryzacji Google dla tego konta brakuje uprawnienia wymaganego w nowszych wersjach aplikacji Antigravity na komputer. Jeśli aplikacja Cię wyloguje, ponownie autoryzuj konto przez Google.",
     "ideSharedAccountHint": "Od wersji 2.6 Antigravity IDE wszystkie instancje korzystają z jednej sesji Google. Zmiana konta w tym miejscu wpływa także na inne otwarte instancje.",

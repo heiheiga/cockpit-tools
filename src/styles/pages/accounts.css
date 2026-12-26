@@ -1337,6 +1337,29 @@
   min-width: 0;
 }
 
+.antigravity-instance-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.account-main-line > .antigravity-instance-badges,
+.codex-custom-sort-account-title > .antigravity-instance-badges {
+  max-width: 55%;
+}
+
+.antigravity-instance-badges .mini-tag.current {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 .codex-custom-sort-account-title {
   display: flex;
   align-items: center;

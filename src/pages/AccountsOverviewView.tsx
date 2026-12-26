@@ -91,6 +91,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     confirmDeleteTag,
     copyAccountNoteValue,
     currentAccount,
+    renderAccountUsageBadges,
     customSortAccounts,
     customSortDropTargetId,
     deleteConfirm,
@@ -1116,11 +1117,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                             >
                               {maskAccountText(account.email)}
                             </span>
-                            {isCurrent && (
-                              <span className="mini-tag current">
-                                {t('accounts.status.current', '当前')}
-                              </span>
-                            )}
+                            {renderAccountUsageBadges(account.id, isCurrent ? 'mini-tag current' : undefined)}
                             <span
                               className={`tier-badge ${tierBadge.className}`}
                               title={tierBadge.rawTier || tierBadge.label}

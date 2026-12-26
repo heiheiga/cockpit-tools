@@ -349,5 +349,83 @@ fn weekly_reset_uses_the_shared_gemini_window_for_neon() {
     let target = targets.values().next().unwrap();
     assert_eq!(target.account_id, "one");
     assert_eq!(target.model, model);
-    assert_eq!(target.completed_boundary, at);
+    assert_eq!(target.completed_boundary, Some(at));
+}
+
+#[test]
+fn manual_weekly_reset_claims_antigravity_recovery_once() {
+    let schedule = normalize_schedule(
+        serde_json::from_value(serde_json::json!({
+            "repeatMode": "daily",
+            "selectedAccounts": ["one@example.invalid"],
+            "selectedModels": ["gemini-4-neon-medium"],
+            "wakeOnReset": true,
+            "weeklyResetOnly": true
+        }))
+        .unwrap(),
+    );
+    let snapshot = |remaining, boundary, at: i64| {
+        let mut account = account("one", &[("gemini-weekly", remaining, boundary)]);
+        account.quota.as_mut().unwrap().quota_summary_updated_at = Some(at / 1000);
+        account
+    };
+    let at = now();
+    let old = "2026-12-13T01:36:12Z";
+    let adjusted = "2026-12-14T01:36:12Z";
+
+    for next in ["2026-12-20T01:36:12Z", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::WakeupStore::new(dir.path().join(WAKEUP_TASKS_FILE));
+        let mut reset = ResetState::default();
+        assert!(observe_weekly_resets(&[snapshot(100, old, at)], &schedule, &mut reset, at).is_empty());
+        assert!(observe_weekly_resets(
+            &[snapshot(10, old, at + 1000)], &schedule, &mut reset, at + 1000,
+        ).is_empty());
+        assert!(observe_weekly_resets(
+            &[snapshot(10, adjusted, at + 2000)], &schedule, &mut reset, at + 2000,
+        ).is_empty());
+        let recovered_at = at + 3000;
+        let recovered = [snapshot(100, next, recovered_at)];
+        store.save_weekly_observations("task", &reset).unwrap();
+        let due = observe_weekly_resets(&recovered, &schedule, &mut reset, recovered_at);
+        assert_eq!(due.len(), 1);
+        // A tick that cannot dispatch leaves the recovery available to claim.
+        let mut duplicate = reset.clone();
+        let pending = observe_weekly_resets(
+            &[snapshot(100, next, recovered_at + 1000)], &schedule, &mut duplicate, recovered_at + 1000,
+        );
+        let mut pairs = HashMap::new();
+        for (key, target) in due {
+            let pair = target.claim(&mut reset, &key, recovered_at);
+            pairs.insert(key, pair);
+        }
+        let mut keys = pairs.keys().cloned().collect();
+        let mut plan = ResetPlan { pairs, state: reset, cooldown_ms: None };
+        assert!(store.claim("task", None, None, recovered_at, Some(&mut plan), &mut keys).unwrap());
+
+        let mut pairs = HashMap::new();
+        for (key, target) in pending {
+            let pair = target.claim(&mut duplicate, &key, recovered_at + 1000);
+            pairs.insert(key, pair);
+        }
+        assert_eq!(pairs.len(), 1);
+        let mut keys = pairs.keys().cloned().collect();
+        let mut duplicate = ResetPlan { pairs, state: duplicate, cooldown_ms: None };
+        assert!(!store.claim(
+            "task", None, None, recovered_at + 1000, Some(&mut duplicate), &mut keys,
+        ).unwrap());
+
+        let db = rusqlite::Connection::open(dir.path().join("antigravity_wakeup_state.sqlite")).unwrap();
+        let payload: String = db.query_row(
+            "SELECT reset FROM task_runtime WHERE task_id='task'", [], |row| row.get(0),
+        ).unwrap();
+        let mut restored: ResetState = serde_json::from_str(&payload).unwrap();
+        assert_eq!(restored.weekly_reset_boundaries.is_empty(), next.is_empty());
+        assert!(observe_weekly_resets(
+            &recovered, &schedule, &mut restored, recovered_at + 2000,
+        ).is_empty());
+        assert!(observe_weekly_resets(
+            &[snapshot(100, next, recovered_at + 3000)], &schedule, &mut restored, recovered_at + 3000,
+        ).is_empty());
+    }
 }

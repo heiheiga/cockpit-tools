@@ -113,6 +113,7 @@
     "pathLabel": "啟動路徑",
     "switchAndCopy": "切換並複製",
     "sharedInstanceStart": "切換共用帳號並啟動",
+    "namedDesktopSwitchHint": "僅切換會儲存該執行個體的帳號，啟動或重新啟動後生效。",
     "desktopSwitchHint": "僅切換帳號會更新登入憑證，不會重新啟動。已開啟的用戶端可能仍使用原帳號。切換並啟動會重新開啟用戶端。若專案清單為空，請先確認帳號和執行個體。",
     "desktopSignInHint": "此帳號儲存的 Google 授權缺少新版 Antigravity 桌面版所需的權限。如果應用程式自動登出，請透過 Google 重新授權此帳號。",
     "ideSharedAccountHint": "Antigravity IDE 2.6 起，所有執行個體共用 Google 登入。在此切換帳號也會影響其他已開啟的執行個體。",
